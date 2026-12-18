@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>When 5,000 microloans stop being normal</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js"></script>
+<style>
+body{margin:0;font-family:Calibri,Carlito,Arial,sans-serif;color:#1F2430;background:#F6F7F9}
+header{background:#1F2430;color:#fff;padding:18px 28px}header h1{margin:0;font-size:26px}header p{margin:6px 0 0;color:#C9CFDA;font-size:15px}
+main{max-width:1280px;margin:0 auto;padding:18px 24px}
+.ctl{display:flex;gap:26px;flex-wrap:wrap;align-items:end;background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:14px 18px}
+.ctl label{min-width:170px;font-size:13px;color:#5B6475;display:flex;flex-direction:column;gap:4px}.ctl span{white-space:nowrap}select,input{font:inherit;font-size:15px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:12px 16px}.kpi .v{font-size:28px;font-weight:700}.kpi .l{font-size:13px;color:#5B6475}
+.card{background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:8px 12px;margin-bottom:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{padding:7px 10px;border-bottom:1px solid #E3E7EE;text-align:right}th:first-child,td:first-child{text-align:left}th{color:#5B6475;font-weight:600}
+.foot{font-size:12px;color:#5B6475;margin-top:8px}
+</style></head><body>
+<header><h1>When do 5,000 microloans add up to a normal?</h1>
+<p>Each loan pays or defaults. Independent defaults sum to a bell curve; a shared economy makes them move together, and the bell never comes.</p></header>
+<main>
+<div class="ctl">
+<label>Segment (calibrated to Colombia, 2018-2023)<select id="c_seg"></select></label>
+<label><span>Loans in the portfolio: <b id="l_n"></b></span><input id="c_n" type="range" min="1" max="4.301" step="0.001"></label>
+<label><span>Default probability: <b id="l_p"></b></span><input id="c_p" type="range" min="0.005" max="0.3" step="any"></label>
+<label><span>Asset correlation ρ: <b id="l_r"></b></span><input id="c_r" type="range" min="0" max="0.15" step="any"></label>
+</div>
+<div class="kpis">
+<div class="kpi"><div class="v" id="k_sd"></div><div class="l">Standard deviation of defaults, correlated vs independent</div></div>
+<div class="kpi"><div class="v" id="k_q"></div><div class="l">99.9% worst case, correlated vs the CLT normal</div></div>
+<div class="kpi"><div class="v" id="k_eff"></div><div class="l">Independent loans the portfolio is really worth</div></div>
+<div class="kpi"><div class="v" id="k_ks"></div><div class="l">Largest gap to the normal cdf, independent vs correlated</div></div>
+</div>
+<div class="card"><div id="chart" style="height:440px"></div></div>
+<div class="card"><table><thead><tr><th>Defaults</th><th>Mean</th><th>Std. dev.</th><th>95%</th><th>99%</th><th>99.9%</th></tr></thead><tbody id="tbl"></tbody></table>
+<div class="foot">Independent: exact binomial. Normal: the CLT approximation N(np, np(1−p)). Correlated: one-factor (Vasicek) model, P(S = k) = ∫ Binomial(k; n, p(z)) φ(z) dz with p(z) = Φ((Φ⁻¹(p) − √ρ z)/√(1−ρ)), integrated exactly on a grid.</div></div>
+</main>
+<script>
+/*CLT_JS*/
+/*APP_DATA*/
+const $ = id => document.getElementById(id);
+for (const [k, s] of Object.entries(DATA.segments)) $("c_seg").add(new Option(s.name, k));
+function setSeg() { const s = DATA.segments[$("c_seg").value]; $("c_p").value = s.p; $("c_r").value = s.rho; render(); }
+$("c_n").value = Math.log10(DATA.n);
+function render() {
+  const n = Math.round(10 ** +$("c_n").value), p = +$("c_p").value, rho = +$("c_r").value;
+  $("l_n").textContent = n.toLocaleString("en"); $("l_p").textContent = (p * 100).toFixed(2) + "%"; $("l_r").textContent = (rho * 100).toFixed(2) + "%";
+  const pi = CLT.binomPmf(n, p), pc = CLT.mixturePmf(n, p, rho), [mi, vi] = CLT.moments(pi), [mc, vc] = CLT.moments(pc);
+  const mu = n * p, sd = Math.sqrt(n * p * (1 - p)), zq = q => CLT.PhiInv(q);
+  const qs = [0.95, 0.99, 0.999];
+  const rows = [["Independent (exact)", mi, Math.sqrt(vi), qs.map(q => CLT.quantile(pi, q))], ["Normal (CLT)", mu, sd, qs.map(q => (mu + zq(q) * sd).toFixed(1))], ["Correlated (exact)", mc, Math.sqrt(vc), qs.map(q => CLT.quantile(pc, q))]];
+  $("tbl").innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1].toFixed(1)}</td><td>${r[2].toFixed(1)}</td>${r[3].map(v => `<td>${v}</td>`).join("")}</tr>`).join("");
+  $("k_sd").textContent = `${Math.sqrt(vc).toFixed(1)} vs ${Math.sqrt(vi).toFixed(1)}`;
+  $("k_q").textContent = `${CLT.quantile(pc, 0.999)} vs ${(mu + zq(0.999) * sd).toFixed(0)}`;
+  $("k_eff").textContent = Math.round(n * vi / vc).toLocaleString("en");
+  let ci = 0, cc = 0, gi = 0, gc = 0;
+  for (let k = 0; k <= n; k++) { ci += pi[k]; cc += pc[k]; const N = CLT.Phi((k + 0.5 - mu) / sd); gi = Math.max(gi, Math.abs(ci - N)); gc = Math.max(gc, Math.abs(cc - N)); }
+  $("k_ks").textContent = `${(gi * 100).toFixed(2)}% vs ${(gc * 100).toFixed(1)}%`;
+  const hi = Math.min(n, CLT.quantile(pc, 0.9999) + 2), xs = [], a = [], b = [], c = [];
+  for (let k = 0; k <= hi; k++) { xs.push(k / n * 100); a.push(pi[k]); b.push(pc[k]); c.push(Math.exp(-((k - mu) ** 2) / (2 * sd * sd)) / (sd * Math.sqrt(2 * Math.PI))); }
+  Plotly.react("chart", [
+    {x: xs, y: a, type: "bar", name: "Independent (binomial)", marker: {color: "#7FB8C2"}, opacity: 0.8},
+    {x: xs, y: b, type: "bar", name: "Correlated (one-factor)", marker: {color: "#D9822B"}, opacity: 0.75},
+    {x: xs, y: c, type: "scatter", mode: "lines", name: "Normal from the CLT", line: {color: "#1F2430", width: 2}}],
+    {barmode: "overlay", bargap: 0, margin: {l: 60, r: 20, t: 30, b: 50}, font: {family: "Calibri, Carlito, Arial", color: "#1F2430"},
+     title: {text: `Distribution of the default rate in a portfolio of ${n.toLocaleString("en")} loans`, font: {size: 17}},
+     xaxis: {title: "Default rate (%)", gridcolor: "#E3E7EE"}, yaxis: {title: "Probability", gridcolor: "#E3E7EE"}, legend: {orientation: "h", y: -0.2}},
+    {displayModeBar: false, responsive: true});
+}
+$("c_seg").addEventListener("input", setSeg);
+["c_n", "c_p", "c_r"].forEach(k => $(k).addEventListener("input", render));
+setSeg();
+</script></body></html>

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>When 5,000 microloans stop being normal</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js"></script>
+<style>
+body{margin:0;font-family:Calibri,Carlito,Arial,sans-serif;color:#1F2430;background:#F6F7F9}
+header{background:#1F2430;color:#fff;padding:18px 28px}header h1{margin:0;font-size:26px}header p{margin:6px 0 0;color:#C9CFDA;font-size:15px}
+main{max-width:1280px;margin:0 auto;padding:18px 24px}
+.ctl{display:flex;gap:26px;flex-wrap:wrap;align-items:end;background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:14px 18px}
+.ctl label{min-width:170px;font-size:13px;color:#5B6475;display:flex;flex-direction:column;gap:4px}.ctl span{white-space:nowrap}select,input{font:inherit;font-size:15px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:14px 0}
+.kpi{background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:12px 16px}.kpi .v{font-size:28px;font-weight:700}.kpi .l{font-size:13px;color:#5B6475}
+.card{background:#fff;border:1px solid #E3E7EE;border-radius:10px;padding:8px 12px;margin-bottom:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{padding:7px 10px;border-bottom:1px solid #E3E7EE;text-align:right}th:first-child,td:first-child{text-align:left}th{color:#5B6475;font-weight:600}
+.foot{font-size:12px;color:#5B6475;margin-top:8px}
+</style></head><body>
+<header><h1>When do 5,000 microloans add up to a normal?</h1>
+<p>Each loan pays or defaults. Independent defaults sum to a bell curve; a shared economy makes them move together, and the bell never comes.</p></header>
+<main>
+<div class="ctl">
+<label>Segment (calibrated to Colombia, 2018-2023)<select id="c_seg"></select></label>
+<label><span>Loans in the portfolio: <b id="l_n"></b></span><input id="c_n" type="range" min="1" max="4.301" step="0.001"></label>
+<label><span>Default probability: <b id="l_p"></b></span><input id="c_p" type="range" min="0.005" max="0.3" step="any"></label>
+<label><span>Asset correlation ρ: <b id="l_r"></b></span><input id="c_r" type="range" min="0" max="0.15" step="any"></label>
+</div>
+<div class="kpis">
+<div class="kpi"><div class="v" id="k_sd"></div><div class="l">Standard deviation of defaults, correlated vs independent</div></div>
+<div class="kpi"><div class="v" id="k_q"></div><div class="l">99.9% worst case, correlated vs the CLT normal</div></div>
+<div class="kpi"><div class="v" id="k_eff"></div><div class="l">Independent loans the portfolio is really worth</div></div>
+<div class="kpi"><div class="v" id="k_ks"></div><div class="l">Largest gap to the normal cdf, independent vs correlated</div></div>
+</div>
+<div class="card"><div id="chart" style="height:440px"></div></div>
+<div class="card"><table><thead><tr><th>Defaults</th><th>Mean</th><th>Std. dev.</th><th>95%</th><th>99%</th><th>99.9%</th></tr></thead><tbody id="tbl"></tbody></table>
+<div class="foot">Independent: exact binomial. Normal: the CLT approximation N(np, np(1−p)). Correlated: one-factor (Vasicek) model, P(S = k) = ∫ Binomial(k; n, p(z)) φ(z) dz with p(z) = Φ((Φ⁻¹(p) − √ρ z)/√(1−ρ)), integrated exactly on a grid.</div></div>
+</main>
+<script>
+// Browser twin of src/clt.py: binomial sums, the normal approximation and the one-factor (Vasicek) mixture.
+const CLT = (() => {
+  const SQRTPI = Math.sqrt(Math.PI);
+  function erfc(x) {
+    if (x < 0) return 2 - erfc(-x);
+    if (x < 3) { let s = x, t = x, n = 0; while (Math.abs(t) > 1e-17 * Math.abs(s)) { n++; t *= -x * x / n; s += t / (2 * n + 1); } return 1 - 2 / SQRTPI * s; }
+    let f = x, C = x, D = 0;
+    for (let i = 1; i < 300; i++) { const a = i / 2; D = 1 / (x + a * D); C = x + a / C; const d = C * D; f *= d; if (Math.abs(d - 1) < 1e-16) break; }
+    return Math.exp(-x * x) / SQRTPI / f;
+  }
+  const Phi = x => 0.5 * erfc(-x / Math.SQRT2);
+  const phi = x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI);
+  function PhiInv(p) {
+    const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239],
+      b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572],
+      c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783],
+      d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+    let q, r, x;
+    if (p < 0.02425) { q = Math.sqrt(-2 * Math.log(p)); x = (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+    else if (p > 1 - 0.02425) { q = Math.sqrt(-2 * Math.log(1 - p)); x = -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+    else { q = p - 0.5; r = q * q; x = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1); }
+    for (let i = 0; i < 3; i++) { const e = Phi(x) - p; x -= e / phi(x); }
+    return x;
+  }
+  function lgamma(x) {
+    const cf = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+    x -= 1; let s = cf[0]; for (let i = 1; i < 9; i++) s += cf[i] / (x + i);
+    const t = x + 7.5; return 0.5 * Math.log(2 * Math.PI) + (x + 0.5) * Math.log(t) - t + Math.log(s);
+  }
+  function logChoose(n) { const g = new Float64Array(n + 1), ln = lgamma(n + 1); for (let k = 0; k <= n; k++) g[k] = ln - lgamma(k + 1) - lgamma(n - k + 1); return g; }
+  function binomPmf(n, p, lc) {
+    lc = lc || logChoose(n); const out = new Float64Array(n + 1), a = Math.log(p), b = Math.log1p(-p);
+    for (let k = 0; k <= n; k++) out[k] = Math.exp(lc[k] + k * a + (n - k) * b);
+    return out;
+  }
+  const condPd = (p, rho, z) => Phi((PhiInv(p) - Math.sqrt(rho) * z) / Math.sqrt(1 - rho));
+  function mixturePmf(n, p, rho, grid = 801, zmax = 8) {
+    if (rho <= 0) return binomPmf(n, p);
+    const lc = logChoose(n), out = new Float64Array(n + 1), h = 2 * zmax / (grid - 1), zs = [], ws = []; let W = 0;
+    for (let i = 0; i < grid; i++) { const z = -zmax + i * h, w = phi(z) * h; zs.push(z); ws.push(w); W += w; }
+    for (let i = 0; i < grid; i++) {
+      const pz = Math.min(Math.max(condPd(p, rho, zs[i]), 1e-300), 1 - 1e-16), a = Math.log(pz), b = Math.log1p(-pz), w = ws[i] / W;
+      for (let k = 0; k <= n; k++) out[k] += w * Math.exp(lc[k] + k * a + (n - k) * b);
+    }
+    let s = 0; for (const v of out) s += v; for (let k = 0; k <= n; k++) out[k] /= s;
+    return out;
+  }
+  function quantile(pmf, q) { let c = 0; for (let k = 0; k < pmf.length; k++) { c += pmf[k]; if (c >= q - 1e-12) return k; } return pmf.length - 1; }
+  function ksVsNormal(n, p) {
+    const pmf = binomPmf(n, p), mu = n * p, sd = Math.sqrt(n * p * (1 - p)); let c = 0, g = 0;
+    for (let k = 0; k <= n; k++) { c += pmf[k]; g = Math.max(g, Math.abs(c - Phi((k + 0.5 - mu) / sd))); }
+    return g;
+  }
+  const vasicekQuantile = (p, rho, q) => Phi((PhiInv(p) + Math.sqrt(rho) * PhiInv(q)) / Math.sqrt(1 - rho));
+  function moments(pmf) { let m = 0, v = 0; pmf.forEach((x, k) => m += k * x); pmf.forEach((x, k) => v += (k - m) ** 2 * x); return [m, v]; }
+  return { Phi, PhiInv, binomPmf, mixturePmf, quantile, ksVsNormal, vasicekQuantile, condPd, moments };
+})();
+if (typeof module !== "undefined") module.exports = CLT;
+
+const DATA = {"p": 0.09658055287046827, "rho": 0.006415968234423316, "n": 5000, "segments": {"micro_small": {"name": "Microcredit up to 25 minimum wages", "p": 0.09658055287046827, "rho": 0.006415968234423316, "stress": 0.12712773110263123}, "micro_large": {"name": "Microcredit 25-120 minimum wages", "p": 0.09856982946339969, "rho": 0.01133522691055299, "stress": 0.13338156352453232}, "personal": {"name": "Personal loans", "p": 0.07874394866927212, "rho": 0.014035610916405941, "stress": 0.11739865129650494}, "cards": {"name": "Credit cards", "p": 0.05995687121544614, "rho": 0.008795575325619127, "stress": 0.07755780439144973}, "payroll": {"name": "Payroll loans", "p": 0.029790222074172014, "rho": 0.0009889501208318727, "stress": 0.03060070190955373}}};
+const $ = id => document.getElementById(id);
+for (const [k, s] of Object.entries(DATA.segments)) $("c_seg").add(new Option(s.name, k));
+function setSeg() { const s = DATA.segments[$("c_seg").value]; $("c_p").value = s.p; $("c_r").value = s.rho; render(); }
+$("c_n").value = Math.log10(DATA.n);
+function render() {
+  const n = Math.round(10 ** +$("c_n").value), p = +$("c_p").value, rho = +$("c_r").value;
+  $("l_n").textContent = n.toLocaleString("en"); $("l_p").textContent = (p * 100).toFixed(2) + "%"; $("l_r").textContent = (rho * 100).toFixed(2) + "%";
+  const pi = CLT.binomPmf(n, p), pc = CLT.mixturePmf(n, p, rho), [mi, vi] = CLT.moments(pi), [mc, vc] = CLT.moments(pc);
+  const mu = n * p, sd = Math.sqrt(n * p * (1 - p)), zq = q => CLT.PhiInv(q);
+  const qs = [0.95, 0.99, 0.999];
+  const rows = [["Independent (exact)", mi, Math.sqrt(vi), qs.map(q => CLT.quantile(pi, q))], ["Normal (CLT)", mu, sd, qs.map(q => (mu + zq(q) * sd).toFixed(1))], ["Correlated (exact)", mc, Math.sqrt(vc), qs.map(q => CLT.quantile(pc, q))]];
+  $("tbl").innerHTML = rows.map(r => `<tr><td>${r[0]}</td><td>${r[1].toFixed(1)}</td><td>${r[2].toFixed(1)}</td>${r[3].map(v => `<td>${v}</td>`).join("")}</tr>`).join("");
+  $("k_sd").textContent = `${Math.sqrt(vc).toFixed(1)} vs ${Math.sqrt(vi).toFixed(1)}`;
+  $("k_q").textContent = `${CLT.quantile(pc, 0.999)} vs ${(mu + zq(0.999) * sd).toFixed(0)}`;
+  $("k_eff").textContent = Math.round(n * vi / vc).toLocaleString("en");
+  let ci = 0, cc = 0, gi = 0, gc = 0;
+  for (let k = 0; k <= n; k++) { ci += pi[k]; cc += pc[k]; const N = CLT.Phi((k + 0.5 - mu) / sd); gi = Math.max(gi, Math.abs(ci - N)); gc = Math.max(gc, Math.abs(cc - N)); }
+  $("k_ks").textContent = `${(gi * 100).toFixed(2)}% vs ${(gc * 100).toFixed(1)}%`;
+  const hi = Math.min(n, CLT.quantile(pc, 0.9999) + 2), xs = [], a = [], b = [], c = [];
+  for (let k = 0; k <= hi; k++) { xs.push(k / n * 100); a.push(pi[k]); b.push(pc[k]); c.push(Math.exp(-((k - mu) ** 2) / (2 * sd * sd)) / (sd * Math.sqrt(2 * Math.PI))); }
+  Plotly.react("chart", [
+    {x: xs, y: a, type: "bar", name: "Independent (binomial)", marker: {color: "#7FB8C2"}, opacity: 0.8},
+    {x: xs, y: b, type: "bar", name: "Correlated (one-factor)", marker: {color: "#D9822B"}, opacity: 0.75},
+    {x: xs, y: c, type: "scatter", mode: "lines", name: "Normal from the CLT", line: {color: "#1F2430", width: 2}}],
+    {barmode: "overlay", bargap: 0, margin: {l: 60, r: 20, t: 30, b: 50}, font: {family: "Calibri, Carlito, Arial", color: "#1F2430"},
+     title: {text: `Distribution of the default rate in a portfolio of ${n.toLocaleString("en")} loans`, font: {size: 17}},
+     xaxis: {title: "Default rate (%)", gridcolor: "#E3E7EE"}, yaxis: {title: "Probability", gridcolor: "#E3E7EE"}, legend: {orientation: "h", y: -0.2}},
+    {displayModeBar: false, responsive: true});
+}
+$("c_seg").addEventListener("input", setSeg);
+["c_n", "c_p", "c_r"].forEach(k => $(k).addEventListener("input", render));
+setSeg();
+</script></body></html>
